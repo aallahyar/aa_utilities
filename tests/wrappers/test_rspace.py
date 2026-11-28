@@ -643,3 +643,40 @@ def test_warnings_become_errors_when_r_is_set_to_do_so(rspace):
 def test_close_without_a_running_ipython_shell_does_not_fail():
     rspace = RSpace(ipython=True)
     rspace.close()
+
+
+# ----- child spaces: a private R environment per space -----
+
+
+def test_child_space_keeps_its_variables_to_itself(rspace):
+    child, sibling = rspace.child(), rspace.child()
+    child['child_only_value'] = 5
+    assert child['child_only_value'] == 5
+    for other in (rspace, sibling):
+        with pytest.raises(KeyError):
+            other['child_only_value']
+
+    child('same_name_in_two_spaces <- 1')
+    sibling('same_name_in_two_spaces <- 2')
+    assert (child['same_name_in_two_spaces'], sibling['same_name_in_two_spaces']) == (1, 2)
+
+
+def test_child_space_still_sees_the_global_environment(rspace):
+    rspace['global_value_for_child'] = 7
+    assert rspace.child()('global_value_for_child * 2') == 14
+
+
+def test_child_space_has_its_own_warnings_and_messages(rspace):
+    child = rspace.child()
+    child('warning("only the child")', convert=False)
+    child('message("only the child")', convert=False)
+    assert [warning.message for warning in child.warnings] == ['only the child']
+    assert [message.message for message in child.messages] == ['only the child']
+    assert rspace.warnings == [] and rspace.messages == []
+
+
+def test_child_space_errors_and_visibility_behave_like_the_global_space(rspace):
+    child = rspace.child()
+    assert child('invisible_assignment <- 1') is None
+    with pytest.raises(RError):
+        child('stop("boom")')

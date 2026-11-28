@@ -23,14 +23,15 @@ logger = logging.getLogger(__name__)
 # `tryCatch` around it means an R error never escapes as a raw rpy2 exception, it's reported
 # back as structured data (`status`/`error`) instead, alongside any warnings/messages raised
 # before it. This changes nothing about the computation itself: `eval(parse(text=.code), ...)`
-# runs in `globalenv()` exactly like `ro.r(code)` already does, and muffling a warning only
+# runs in the given environment (`globalenv()` for a plain `RSpace`) exactly like `ro.r(code)` already does,
+# and muffling a warning only
 # skips R's console print of it (warnings/messages never affect a function's return value).
 # `withVisible()` replicates `ro.r()`'s own `invisible=True` default (e.g. `x <- 1` reports a
 # NULL value here, same as plain `ro.r("x <- 1")` returns `None`) -- without it, wrapping the
 # result in `list(value = ...)` would make every result "visible" and change that behavior.
 _RUNNER_NAME = '.aa_utilities_run'
 _RUNNER_SOURCE = r"""
-.aa_utilities_run <- function(.code) {
+.aa_utilities_run <- function(.code, .envir) {
     .collector <- new.env(parent = emptyenv())
     .collector$warnings <- list()
     .collector$messages <- list()
@@ -48,7 +49,7 @@ _RUNNER_SOURCE = r"""
     .outcome <- tryCatch(
         withCallingHandlers(
             {
-                .visible <- withVisible(eval(parse(text = .code), envir = globalenv()))
+                .visible <- withVisible(eval(parse(text = .code), envir = .envir))
                 list(status = "ok", value = if (.visible$visible) .visible$value else NULL, error = NULL)
             },
             warning = function(w) {
@@ -152,15 +153,18 @@ class RSpace:
     _r_colnames = ri.globalenv.find('colnames')
     _r_is_na = ri.globalenv.find('is.na')
 
-    def __init__(self, ipython=False):
+    def __init__(self, ipython=False, env=None):
         """Initiates an `R` environment.
 
         Args:
             ipython (bool, optional): It enables the `%R` magics command. See
                 https://rpy2.github.io/doc/latest/html/interactive.html for details
+            env (R environment, optional): The R environment that code runs in and variables are read from and
+                written to. Defaults to the global environment. See `child()` for a private one.
         """
         self.ro = ro
         self.logger = logger
+        self.env = ro.globalenv if env is None else env
         self.ipython_loaded = False
         self.warnings: list[RWarning] = []  # append-only log of captured R warnings, see `capture_warnings()`
         self.messages: list[RMessage] = []  # append-only log of captured R messages, see `capture_messages()`
@@ -186,6 +190,14 @@ class RSpace:
             self.ipython_shell.run_line_magic('unload_ext', 'rpy2.ipython')
             self.ipython_loaded = False
 
+    def child(self):
+        """A new `RSpace` that runs in its own, empty R environment (parent: the global environment).
+
+        Variables assigned there stay out of the global environment and of every other `RSpace`, while loaded packages,
+        `options()` and objects defined in the global environment stay visible. It has its own `warnings`/`messages`.
+        """
+        return RSpace(env=ro.r('new.env(parent = globalenv())'))
+
     def _py_to_r(self, value):
         """Recursively convert a Python value to an rpy2 object."""
         if isinstance(value, dict):
@@ -196,7 +208,7 @@ class RSpace:
             return ro.conversion.get_conversion().py2rpy(value)
 
     def __setitem__(self, name, value):
-        ro.r.assign(name, self._py_to_r(value))
+        ro.r['assign'](name, self._py_to_r(value), envir=self.env)
 
     @staticmethod
     def _to_python_atom(value):
@@ -356,7 +368,7 @@ class RSpace:
 
     def __getitem__(self, name):
         try:
-            r_obj = ri.globalenv.find(name)  # returns an rinterface-level object, no conversion yet
+            r_obj = ri.SexpEnvironment.find(self.env, name)  # returns an rinterface-level object, no conversion yet
         except Exception as exc:
             raise KeyError(name) from exc
         return self._r_to_py(r_obj)
@@ -399,7 +411,7 @@ class RSpace:
             self._message_collectors[:] = [c for c in self._message_collectors if c is not captured]
 
     def __call__(self, r_snippet, convert=True):
-        """Runs `r_snippet` in R (in `globalenv()`, exactly like plain `ro.r(code)`) and returns its value.
+        """Runs `r_snippet` in R (in this space's environment, exactly like plain `ro.r(code)` in the global one) and returns its value.
 
         Every warning and `message()` call raised while running it is captured as a structured
         `RWarning`/`RMessage` (full, untruncated message text; one entry per condition, no matter
@@ -408,7 +420,7 @@ class RSpace:
         raised here as an `RError`, carrying the same structured `message`/`call`/`classes` fields.
         """
         try:
-            wrapped = self._runner(ro.StrVector([r_snippet]))
+            wrapped = self._runner(ro.StrVector([r_snippet]), self.env)
         except Exception as e:
             raise RuntimeError(f'R execution failed unexpectedly: {e}') from e
 
@@ -468,9 +480,9 @@ class RSpace:
 
     def __repr__(self):
         var_infos = []
-        for name in list(ri.globalenv):
+        for name in list(ro.r['ls'](self.env, all_names=True)):
             # value = ro.globalenv[name]
-            value = ri.globalenv.find(name)  # returns an rinterface-level object, no conversion yet
+            value = ri.SexpEnvironment.find(self.env, name)  # returns an rinterface-level object, no conversion yet
 
             # Try to determine shape/length, if possible
             try:

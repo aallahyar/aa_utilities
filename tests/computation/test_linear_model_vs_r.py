@@ -50,11 +50,24 @@ def run_pipeline(model, case, df):
 
 def fit_and_analyze(model, case):
     """The part of a case that starts at the fit, for models whose data is already set."""
+    fit_step(model, case)
+    emmeans_step(model, case)
+    contrasts_step(model, case)
+
+
+def fit_step(model, case):
     fit = getattr(model, f'fit_{case.model}')
     extra = {'exponentiate': case.exponentiate} if case.model == 'negbin' else {}
     fit(case.formula, ci=None if case.no_fit_ci else case.ci, **extra)
+
+
+def emmeans_step(model, case):
     if case.emmeans is not None:
         model.add_emmeans(case.emmeans, scale=case.scale, ci=case.ci, emm_kws=case.emm_kws)
+
+
+def contrasts_step(model, case):
+    if case.emmeans is not None:
         for position, contrast in enumerate(case.contrasts):
             model.add_contrasts(method=contrast.method, ci=case.ci, adjust=contrast.adjust, append=position > 0)
 
@@ -135,3 +148,30 @@ def test_marginal_means_do_not_depend_on_the_reference_level(model, reference_di
         else:
             problems = compare.compare_table('ls_means', means, expected.reset_index(), case.rtol)
             assert not problems, '\n'.join(problems)
+
+
+# ----- several models alive at once in one R session: each keeps its own data, fit, means and contrasts -----
+
+
+def test_two_models_alive_at_once_each_match_r(rspace, reference_dir):
+    from aa_utilities.computation.modeling import LinearModel
+
+    cases = [scenarios.CASES_BY_NAME['negbin_rate_ratio'], scenarios.CASES_BY_NAME['mmrm_change_unstructured']]
+    models = [LinearModel(space=rspace) for _ in cases]
+    for model, case in zip(models, cases):
+        model.set_data(scenarios.DATASETS[case.dataset]())
+        model.set_reference(case.references)
+
+    # interleaved on purpose: every step of one model happens between steps of the other
+    for step in (fit_step, emmeans_step, contrasts_step):
+        for model, case in reversed(list(zip(models, cases))):
+            step(model, case)
+    for model, case in zip(models, cases):
+        check(case, model, reference_dir)
+
+    fit_step(models[0], cases[0])  # refitting one model leaves the other one untouched
+    assert 'ls_means' not in models[0].results
+    check(cases[1], models[1], reference_dir)
+    emmeans_step(models[0], cases[0])
+    contrasts_step(models[0], cases[0])
+    check(cases[0], models[0], reference_dir)

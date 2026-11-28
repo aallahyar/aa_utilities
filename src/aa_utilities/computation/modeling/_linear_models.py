@@ -16,36 +16,37 @@ class StaleResultError(RuntimeError):
     """An upstream R object (data, fit, ...) is no longer the one a downstream step was built from."""
 
 
-# R-side registry of what `LinearModel` created: variable name -> list(token, ref), where `ref` is the object itself.
-# `identical(ref, <current object>)` is a pointer comparison while nothing changed (R does not copy on assignment),
-# and detects a variable that was re-assigned or modified in R since it was registered.
+# R-side registry of what a `LinearModel` created, kept in its own R environment (`home`): variable name ->
+# list(token, ref), where `ref` is the object itself. `identical(ref, <current object>)` is a pointer comparison while
+# nothing changed (R does not copy on assignment), and detects a variable that was re-assigned or modified in R since
+# it was registered. The functions are defined once in the global environment and take the environment they act on.
 _REGISTRY_SOURCE = r"""
-if (!exists(".__aa_token", envir = globalenv(), inherits = FALSE)) {
-    assign(".__aa_token", new.env(parent = emptyenv()), envir = globalenv())
-}
-
-.__aa_stamp <- function(name, token) {
-    ref <- get(name, envir = globalenv(), inherits = FALSE)  # not inherits: `data` must not resolve to utils::data
-    assign(name, list(token = token, ref = ref), envir = get(".__aa_token", envir = globalenv()))
-    invisible(NULL)
-}
-
-.__aa_unstamp <- function(name, token) {
-    registry <- get(".__aa_token", envir = globalenv())
-    # only the owner removes an entry: another LinearModel may have registered its own object under this name
-    if (exists(name, envir = registry, inherits = FALSE) && identical(get(name, envir = registry)$token, token)) {
-        rm(list = name, envir = registry)
+.__aa_init <- function(home) {
+    if (!exists(".__aa_token", envir = home, inherits = FALSE)) {
+        assign(".__aa_token", new.env(parent = emptyenv()), envir = home)
     }
     invisible(NULL)
 }
 
-.__aa_check <- function(name, token) {
-    if (!exists(name, envir = globalenv(), inherits = FALSE)) return("deleted")
-    registry <- get(".__aa_token", envir = globalenv())
+.__aa_stamp <- function(home, name, token) {
+    ref <- get(name, envir = home, inherits = FALSE)  # not inherits: `data` must not resolve to utils::data
+    assign(name, list(token = token, ref = ref), envir = get(".__aa_token", envir = home, inherits = FALSE))
+    invisible(NULL)
+}
+
+.__aa_unstamp <- function(home, name) {
+    registry <- get(".__aa_token", envir = home, inherits = FALSE)
+    if (exists(name, envir = registry, inherits = FALSE)) rm(list = name, envir = registry)
+    invisible(NULL)
+}
+
+.__aa_check <- function(home, name, token) {
+    if (!exists(name, envir = home, inherits = FALSE)) return("deleted")
+    registry <- get(".__aa_token", envir = home, inherits = FALSE)
     if (!exists(name, envir = registry, inherits = FALSE)) return("missing")
     entry <- get(name, envir = registry)
     if (!identical(entry$token, token)) return("other_token")
-    if (!identical(entry$ref, get(name, envir = globalenv(), inherits = FALSE))) return("modified")
+    if (!identical(entry$ref, get(name, envir = home, inherits = FALSE))) return("modified")
     "ok"
 }
 """
@@ -117,20 +118,27 @@ class LinearModel:
         'contrasts': ('emm_diff', 'emmeans', '`add_contrasts()`'),
     }
     _STALE_REASONS = {
-        'missing': 'was not created by this LinearModel in the current R session',
-        'other_token': 'was re-created by another LinearModel sharing this R session',
+        'missing': 'was not created by this LinearModel in its R environment',
+        'other_token': 'was replaced in R outside of this LinearModel',
         'modified': 'was modified or re-assigned in R outside of this LinearModel',
         'deleted': 'no longer exists in the R session',
     }
 
     def __init__(self, space=None):
+        """A model of its own: its `data`, `fit`, marginal means and contrasts live in a private R environment.
+
+        Args:
+            space (RSpace, optional): The R session to use (a new one if omitted). The model works in a child of it
+                (`self.R`, see `RSpace.child()`), so several models can share one session without touching each other's
+                variables. Read or run R code on the model's objects through `self.R`, not through `space`.
+        """
         if space is None:
             try:
                 from ...wrappers import RSpace
             except ImportError as exc:
                 raise ImportError('LinearModel needs the `rpy2` package to create its own `RSpace`.') from exc
             space = RSpace()
-        self.R = space
+        self.R = space.child()
         self._lineage = {}  # stage -> (token, token of the upstream stage when it was created)
         self._emmeans_spec = None  # `spec` of the current marginal means, recorded on the contrasts made from them
 
@@ -151,7 +159,8 @@ class LinearModel:
             if (!requireNamespace("emmeans", quietly=TRUE)) stop("Package 'emmeans' is not installed.")
             if (!requireNamespace("mmrm", quietly=TRUE)) stop("Package 'mmrm' is not installed.")
         """)
-        self.R(_REGISTRY_SOURCE)
+        self.R.ro.r(_REGISTRY_SOURCE)
+        self._r_registry('.__aa_init')
 
         self.results = Container(
             # is_factored=False,
@@ -168,7 +177,7 @@ class LinearModel:
         return {stage: token for stage, (token, _) in self._lineage.items()}
 
     def _r_registry(self, function, *args):
-        return self.R.ro.r[function](*args)
+        return self.R.ro.r[function](self.R.env, *args)
 
     def _stamp(self, stage):
         variable, upstream, _ = self._STAGES[stage]
@@ -179,7 +188,7 @@ class LinearModel:
     def _forget(self, stage):
         entry = self._lineage.pop(stage, None)
         if entry is not None:  # a stage this model never registered must not touch the R registry
-            self._r_registry('.__aa_unstamp', self._STAGES[stage][0], entry[0])
+            self._r_registry('.__aa_unstamp', self._STAGES[stage][0])
 
     def _r_status(self, stage):
         return str(self._r_registry('.__aa_check', self._STAGES[stage][0], self._lineage[stage][0])[0])

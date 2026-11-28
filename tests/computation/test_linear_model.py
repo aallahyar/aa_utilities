@@ -273,16 +273,26 @@ def test_failed_refit_does_not_leave_the_previous_fit_usable(fitted):
         fitted.add_emmeans('group')
 
 
-def test_two_models_sharing_an_r_session_do_not_use_each_others_objects(fitted, trial_df):
-    from aa_utilities.computation.modeling import LinearModel, StaleResultError
+def test_two_models_in_one_r_session_keep_their_own_objects(fitted, trial_df):
+    from aa_utilities.computation.modeling import LinearModel
 
+    fitted.R.ro.r('assign("fit", "global sentinel", envir = globalenv())')  # a model must leave this alone
     other = LinearModel(space=fitted.R)
-    other.set_data(trial_df)
+    other.set_data(trial_df.assign(y=trial_df['y'] * 10))
+    other.set_reference({'group': 'Low'})
     other.fit_lm('y ~ group')
 
-    with pytest.raises(StaleResultError, match='another LinearModel'):
-        fitted.add_emmeans('group')
-    other.add_emmeans('group')  # the model that fitted last can still use it
+    # either model can go on, in any order, and neither sees the other's `data` or `fit`
+    fitted.add_emmeans('group')
+    other.add_emmeans('group')
+    other.add_contrasts()
+    fitted.add_contrasts()
+    for key in ('ls_means', 'contrasts'):
+        np.testing.assert_allclose(other.results[key]['estimate'], 10 * fitted.results[key]['estimate'], rtol=1e-10)
+    other.fit_lm('y ~ group')
+    fitted.fit_lm('y ~ group')
+    assert fitted.R.ro.r('get("fit", envir = globalenv())')[0] == 'global sentinel'
+    fitted.R.ro.r('rm("fit", envir = globalenv())')
 
 
 def test_reassigning_the_fit_in_r_is_detected(fitted):
@@ -312,7 +322,7 @@ def test_editing_the_data_in_r_before_fitting_is_adopted_with_a_warning(model, t
 def test_results_from_another_r_session_are_refused(fitted):
     from aa_utilities.computation.modeling import StaleResultError
 
-    fitted.R('rm(list = "fit", envir = get(".__aa_token", envir = globalenv()))')  # what a fresh R session looks like
+    fitted.R('rm(list = "fit", envir = .__aa_token)')  # what a fresh R session looks like
     with pytest.raises(StaleResultError, match='not created by this LinearModel'):
         fitted.add_emmeans('group')
 
@@ -465,18 +475,24 @@ def test_numeric_predictors_keep_their_values_in_contrasts(model, two_factor_df)
     assert model.get_contrast('num', (2, 1)) is not None
 
 
-def test_model_formula_is_refused_when_another_model_replaced_the_fit(fitted, trial_df):
-    from aa_utilities.computation.modeling import LinearModel, StaleResultError
-
-    assert fitted.get_model_formula() == fitted.results['formula']
+def test_each_model_reports_its_own_formula(fitted, trial_df):
+    from aa_utilities.computation.modeling import LinearModel
 
     other = LinearModel(space=fitted.R)
     other.set_data(trial_df)
     other.fit_lm('y ~ 1')
 
+    assert fitted.get_model_formula() == fitted.results['formula']
+    assert other.get_model_formula() == other.results['formula']
+    assert fitted.get_model_formula() != other.get_model_formula()
+
+
+def test_model_formula_is_refused_when_the_fit_was_replaced_in_r(fitted):
+    from aa_utilities.computation.modeling import StaleResultError
+
+    fitted.R('fit <- lm(y ~ 1, data = data)')
     with pytest.raises(StaleResultError):
         fitted.get_model_formula()
-    assert other.get_model_formula() == other.results['formula']
 
 
 def test_operator_of_contrasts_whose_levels_contain_operator_characters(model):

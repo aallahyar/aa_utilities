@@ -1,4 +1,11 @@
 
+## [0.0.61] - 2026-11-28
+### Added:
+- `RSpace.child()` returns a new `RSpace` that runs in its own R environment (its parent is the global environment, so loaded packages, `options()` and objects you defined globally stay visible). `RSpace(env=...)` and `RSpace.env` expose the environment. A child has its own `warnings` and `messages`.
+### Changed:
+- **Breaking:** every `LinearModel` works in its own R environment (`LinearModel.R` is a child of the space given as `space`), so several models can share one R session and be used in any order without touching each other's `data`, `fit`, marginal means or contrasts. Its variables are no longer in the global environment: run R code on them through `model.R(...)`/`model.R['fit']`, not through the `RSpace` that was passed in. Warnings raised by the model are in `model.R.warnings` (and `model.results['warnings']`), not in the passed `RSpace`.
+- `StaleResultError` is still raised when a model's own R objects were re-assigned, edited or removed by hand; the message about another model replacing them is gone, as that can no longer happen.
+
 ## [0.0.60] - 2026-11-28
 ### Added:
 - `LinearModel.add_contrasts` has an `adjust` argument (default `'none'`, so existing results are unchanged) for the multiplicity adjustment of the p-values and confidence intervals: `'tukey'`, `'dunnettx'`, `'bonferroni'`, `'holm'`, `'sidak'`, ... `p.value` holds the adjusted p-values (`broom` calls the column `adj.p.value`, which is renamed).

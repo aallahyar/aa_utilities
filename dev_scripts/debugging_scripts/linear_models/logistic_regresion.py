@@ -68,7 +68,7 @@ model.add_emmeans(spec=f'treatment', scale='response', ci=ci)
 model.results
 
 #%%
-R('''
+model.R('''
 # 3) Convert coefficients to odds ratios with 95% CI
 est <- coef(fit)
 se  <- sqrt(diag(vcov(fit)))
@@ -84,7 +84,7 @@ OR_table <- data.frame(
 print(OR_table)
 ''')
 # %%
-R('''
+model.R('''
 # Predicted probabilities by arm
 newdat <- data.frame(treatment = factor(c("Placebo","Drug"), levels = c("Placebo","Drug")))
 pred <- predict(fit, newdata = newdat, type = "response", se.fit = TRUE)
