@@ -52,7 +52,7 @@ R = RSpace()
 model = LinearModel(space=R)
 model.set_data(df=data, factorize=True)
 model.fit_negbin(formula=f'EXACN ~ offset(log(TMEXRISK)) + TRT01P', exponentiate=True, ci=ci)
-model.add_emmeans(spec=f'TRT01P', scale='response', emm_kws=', offset=log(100), rg.limit = 100000', ci=ci)
+model.add_emmeans(spec=f'TRT01P', scale='response', emm_kws={'offset': 'log(100)', 'rg.limit': 100000}, ci=ci)
 
 print(model.results)
 # <Container> (7)
@@ -67,12 +67,12 @@ print(model.results)
 # │       (Intercept)      0.019819   0.016710 -234.653863  0.000000  0.019178   0.020476
 # │       TRT01PTreated18  0.906728   0.024178   -4.049758  0.000051  0.864747   0.950717
 # │       TRT01PTreated36  0.923205   0.018260   -4.375795  0.000012  0.890852   0.956959
-# └─■ ls_means: <DataFrame> (3, 8)
-#                    response  std.error   df  conf.low  conf.high  null  statistic        p.value
-#         TRT01P                                                                                  
-#         Placebo    1.981936   0.033118  inf  1.918077   2.047922   1.0  40.937703   0.000000e+00
-#         Treated18  1.797076   0.031401  inf  1.736572   1.859688   1.0  33.545537  1.045857e-246
-#         Treated36  1.829733   0.013473  inf  1.803517   1.856331   1.0  82.052743   0.000000e+00
+# └─■ ls_means: <DataFrame> (3, 9)
+#                    spec  response  std.error   df  conf.low  conf.high  null  statistic        p.value
+#         TRT01P                                                                                        
+#         Placebo    TRT01P  1.981936   0.033118  inf  1.918077   2.047922   1.0  40.937703   0.000000e+00
+#         Treated18  TRT01P  1.797076   0.031401  inf  1.736572   1.859688   1.0  33.545537  1.045857e-246
+#         Treated36  TRT01P  1.829733   0.013473  inf  1.803517   1.856331   1.0  82.052743   0.000000e+00
 
 # plotting exacerbation counts by treatment arm
 fig = plt.figure(figsize=(4, 3))

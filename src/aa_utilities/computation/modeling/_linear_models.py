@@ -1,6 +1,8 @@
 import logging
+import numbers
 import re
 import uuid
+from collections.abc import Mapping
 
 import numpy as np
 import pandas as pd
@@ -49,6 +51,52 @@ if (!exists(".__aa_token", envir = globalenv(), inherits = FALSE)) {
 """
 
 
+_R_NAME = re.compile(r'^[A-Za-z.][A-Za-z0-9._]*$')
+_EMMEANS_SCALES = frozenset({'link', 'response'})
+# `emmeans` adjustments: its own (tukey, ...) plus those of `stats::p.adjust`
+_ADJUST_METHODS = frozenset(
+    {'none', 'tukey', 'scheffe', 'sidak', 'bonferroni', 'dunnettx', 'mvt', 'holm', 'hochberg', 'hommel', 'fdr', 'BH', 'BY'}
+)
+# arguments of `emmeans::emmeans()` that `LinearModel.add_emmeans` sets itself
+_EMMEANS_RESERVED = frozenset({'object', 'specs', 'spec', 'type', 'level'})
+
+
+def _r_value(value) -> str:
+    if isinstance(value, (bool, np.bool_)):
+        return 'TRUE' if value else 'FALSE'
+    if isinstance(value, numbers.Real):
+        if not np.isfinite(value):
+            raise ValueError(f'Non-finite number {value!r} can not be passed to R.')
+        return str(int(value)) if isinstance(value, numbers.Integral) else f'{float(value):.17g}'
+    if isinstance(value, str):
+        if not value.strip():
+            raise ValueError('An empty string is not an R expression.')
+        return value.strip()
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return 'c(' + ', '.join(_r_value(item) for item in value) + ')'
+    raise TypeError(f'Can not pass a value of type {type(value).__name__} to R.')
+
+
+def _r_arguments(kws) -> str:
+    """Renders a dict as R named arguments, e.g. `', rg.limit = 100000, offset = log(100)'`.
+
+    Strings are R expressions and taken verbatim; numbers, bools and lists of them are converted; `None` is skipped.
+    """
+    if not isinstance(kws, Mapping):
+        raise TypeError(f'Expected a dict of R arguments, got {type(kws).__name__}.')
+    rendered = []
+    for key, value in kws.items():
+        if not _R_NAME.match(str(key)):
+            raise ValueError(f'{key!r} is not a valid R argument name.')
+        if value is not None:
+            rendered.append(f', {key} = {_r_value(value)}')
+    return ''.join(rendered)
+
+
+def _normalize_spec(spec) -> str:
+    return ' '.join(str(spec).split())
+
+
 def _prepare_categoricals(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     """Returns a copy of `df` without unused categories, and the names of its ordered categorical columns."""
     df = df.copy()
@@ -61,8 +109,6 @@ def _prepare_categoricals(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
 
 
 class LinearModel:
-    _ONE_VS_ONE_METHODS = {'pairwise', 'revpairwise'}  # contrast methods that always compare a single level vs. a single level
-
     # stage -> (R variable, upstream stage, what to run to recreate it). Each stage is built from its upstream one.
     _STAGES = {
         'data': ('data', None, '`set_data()`'),
@@ -86,6 +132,7 @@ class LinearModel:
             space = RSpace()
         self.R = space
         self._lineage = {}  # stage -> (token, token of the upstream stage when it was created)
+        self._emmeans_spec = None  # `spec` of the current marginal means, recorded on the contrasts made from them
 
         self.R("""
             library(tidyverse)
@@ -299,6 +346,7 @@ class LinearModel:
         if emmeans:
             self.results.pop('ls_means', None)
             self.results.pop('predictors', None)
+            self._emmeans_spec = None
             self._forget('emmeans')
             self.clear_results(contrasts=True)
         if contrasts:
@@ -477,8 +525,22 @@ class LinearModel:
         self.results['fit_coefs'] = self.R['fit_coefs'].set_index('term')
         self._stamp('fit')
 
-    def add_emmeans(self, spec, scale='link', ci=0.95, emm_kws=', rg.limit = 100000'):
-        # add estimated marginal means (EMMs), or Least-squares means to `self.results`
+    def add_emmeans(self, spec, scale='link', ci=0.95, emm_kws=None, keep_contrasts=False):
+        """Adds estimated marginal means (EMMs, or least-squares means) of the current fit to `self.results.ls_means`.
+
+        Args:
+            spec (str): Right-hand side of the `emmeans` specification, e.g. `'TRT01P'`, `'TRT01P * AVISIT'` or
+                `'TRT01P | AVISIT'`. It is recorded in the `spec` column of `ls_means` and of the contrasts made
+                from these means.
+            scale (str): `'link'` (linear predictor scale) or `'response'` (back-transformed, e.g. probabilities).
+            ci (float): Confidence level.
+            emm_kws (dict, optional): Further arguments of `emmeans::emmeans()`. Strings are R expressions, numbers
+                and bools are converted, `None` is skipped, e.g. `{'offset': 'log(100)', 'rg.limit': 200000}`.
+                `rg.limit` is 100000 unless given.
+            keep_contrasts (bool): Keep the contrasts of earlier marginal means (they carry their own `spec`), so
+                contrasts of several specs can be collected with `add_contrasts(append=True)`. `ls_means` always
+                holds the means of the latest `spec` only.
+        """
         # lm: spec = 'TRT01P'
         # mmrm: spec = 'TRT01P:AVISIT'
 
@@ -502,15 +564,27 @@ class LinearModel:
 
         # clean up old `results`, if any
         level = self._r_level(ci)
+        if isinstance(emm_kws, str):
+            raise TypeError("`emm_kws` must be a dict, e.g. {'offset': 'log(100)'}, not an R code string.")
+        if scale not in _EMMEANS_SCALES:
+            raise ValueError(f'`scale` must be one of {sorted(_EMMEANS_SCALES)}, got {scale!r}')
+        spec = _normalize_spec(spec)
+        kws = {'rg.limit': 100000} | dict(emm_kws or {})
+        if reserved := _EMMEANS_RESERVED & {str(key) for key in kws}:
+            raise ValueError(f'`emm_kws` can not contain {sorted(reserved)}: `add_emmeans` sets them itself.')
+        extra_arguments = _r_arguments(kws)
         self._verify('fit')
+        kept_contrasts = self.results.get('contrasts') if keep_contrasts else None
         self.clear_results(emmeans=True)
+        if kept_contrasts is not None:
+            self.results['contrasts'] = kept_contrasts
 
         with self.R.capture_warnings() as warnings:
             self.R(f"""
                 # type:
                 #   * "response": # Estimates are back-transformed to the response scale (e.g., probabilities if you fit a logistic model). Note that only back-transforms when it can detect the outcome came from a recognized link/transform (e.g. `log(y) ~`) written directly in the model formula, or a GLM family/link). Otherwise, it works as `link`
                 #   * "link" :    # Estimates are shown on the linear predictor scale. For example, you see logits for logistic regression.
-                LSmeans <- emmeans::emmeans(fit, spec = ~ {spec}, type="{scale}", level = {level}{emm_kws})
+                LSmeans <- emmeans::emmeans(fit, spec = ~ {spec}, type="{scale}", level = {level}{extra_arguments})
                 LSmeans_td <- broom::tidy(LSmeans, conf.int = TRUE, conf.level = {level})
                 # print(LSmeans_td)
                 
@@ -523,21 +597,32 @@ class LinearModel:
         else:
             predictors = self.R['predictors'].tolist()
         self.results['predictors'] = predictors
-        self.results['ls_means'] = self.R['LSmeans_td'].set_index(predictors)
+        ls_means = self.R['LSmeans_td'].set_index(predictors)
+        ls_means.insert(0, 'spec', spec)
+        self.results['ls_means'] = ls_means
+        self._emmeans_spec = spec
         self._stamp('emmeans')
 
-    def add_contrasts(self, method='revpairwise', ci=0.95, append=False):
+    def add_contrasts(self, method='revpairwise', ci=0.95, adjust='none', append=False):
         """
-        method: "revpairwise", "pairwise", "eff", "del.eff"
+        method: any `emmeans` contrast method, e.g. "revpairwise", "pairwise", "trt.vs.ctrl", "eff", "del.eff"
         eff: compare each level with the average over all
         del.eff: compare each level with average over all other levels
+        adjust: multiplicity adjustment of the p-values and confidence intervals, one of
+        `'none'` (default), `'tukey'`, `'dunnettx'`, `'bonferroni'`, `'holm'`, `'sidak'`, `'scheffe'`, `'mvt'`,
+        `'hochberg'`, `'hommel'`, `'fdr'`, `'BH'` or `'BY'`. The `p.value` column holds the adjusted p-values.
+        (`'mvt'` uses Monte Carlo integration, so it is not reproducible.)
         Contrasts operate on the scale of the emmeans object's reference grid.
         If emmeans(type='response') was called, contrasts are on the response scale
         (e.g., ratios for log-link models, named A / B). P-values remain unchanged.
 
-        For one-vs-one contrast methods (`pairwise`, `revpairwise`), the single `contrast`
-        label index is additionally split into per-side predictor columns (named
-        `{predictor}_left`/`{predictor}_right`, per the emmeans spec order), plus an `operator`
+        The `spec` of the marginal means, the `method` and the `adjust` are recorded in columns of the same
+        names, so contrasts of several specs/methods can be collected with `append=True` (after
+        `add_emmeans(..., keep_contrasts=True)`).
+
+        If every contrast compares exactly one level combination with another (e.g., `pairwise`, `revpairwise`,
+        `trt.vs.ctrl`), the single `contrast` label index is additionally split into per-side predictor columns
+        (named `{predictor}_left`/`{predictor}_right`, per the emmeans spec order), plus an `operator`
         column (e.g., `-` or `/`) -- this enables `get_contrast()`. The raw contrast label is the index.
         Predictors the contrasts are conditioned on (`spec='group | visit'`) are not part of the
         label, but still get their `_left`/`_right` columns (equal on both sides).
@@ -545,6 +630,10 @@ class LinearModel:
         several others) keep only their raw label, since they aren't a clean one-vs-one split.
         """
         level = self._r_level(ci)
+        if not _R_NAME.match(str(method)):
+            raise ValueError(f'{method!r} is not a valid `emmeans` contrast method name.')
+        if adjust not in _ADJUST_METHODS:
+            raise ValueError(f'`adjust` must be one of {sorted(_ADJUST_METHODS)}, got {adjust!r}')
         self._verify('emmeans')
         if not append:
             self.clear_results(contrasts=True)
@@ -553,17 +642,21 @@ class LinearModel:
             self.R(f"""
                 # `pairs()` is a special case of `contrast()`
                 # emm_diff <- pairs(LSmeans, adjust = "none", reverse = TRUE)
-                emm_diff <- emmeans::contrast(LSmeans, method="{method}", adjust = "none")
+                emm_diff <- emmeans::contrast(LSmeans, method="{method}", adjust = "{adjust}")
                 emm_diff_td <- broom::tidy(emm_diff, conf.int = TRUE, conf.level = {level})
+                # broom names the p-value `adj.p.value` when an adjustment was applied
+                if ("adj.p.value" %in% names(emm_diff_td)) {{
+                    emm_diff_td <- dplyr::rename(emm_diff_td, p.value = adj.p.value)
+                }}
                 # for models with an offset, broom returns `null.value` as a matrix column, which rpy2 can not convert
                 emm_diff_td <- emm_diff_td %>% dplyr::mutate(dplyr::across(dplyr::where(is.matrix), as.vector))
                 # print(emm_diff_td, width = Inf, n = Inf)
             """)
 
-            contrasts_df = self.R['emm_diff_td'].set_index('contrast')
-            if method in self._ONE_VS_ONE_METHODS:
-                contrasts_df = self._expand_contrasts(contrasts_df)
+            contrasts_df = self._expand_contrasts(self.R['emm_diff_td'].set_index('contrast'))
         self.results.setdefault('warnings', []).extend(warnings)
+        for position, (column, value) in enumerate((('spec', self._emmeans_spec), ('method', method), ('adjust', adjust))):
+            contrasts_df.insert(position, column, value)
 
         if append:
             if 'contrasts' not in self.results:  # initialize an empty DataFrame, if it does not exist
@@ -588,8 +681,8 @@ class LinearModel:
         to identify, for each contrast, which reference-grid row(s) it compares
         (positive vs. negative coefficient), rather than parsing the label text.
 
-        Only called for one-vs-one contrast methods (see `add_contrasts`), so every row
-        is guaranteed to have exactly one +1 and one -1 coefficient.
+        Returns `contrasts_df` unchanged unless every contrast has exactly one +1 and one -1 coefficient
+        (and zeros otherwise), i.e. compares one level combination with another (`pairwise`, `trt.vs.ctrl`, ...).
         """
 
         # predictors are cached on `self.results` by `add_emmeans`
@@ -616,6 +709,11 @@ class LinearModel:
         assert len(grid) == len(contrasts_df), (
             'Mismatch between number of contrasts in coef(emm_diff) and emm_diff_td.'
         )
+        values = grid.to_numpy(dtype=float)
+        plus, minus = np.isclose(values, 1), np.isclose(values, -1)
+        is_pair = (plus.sum(axis=1) == 1) & (minus.sum(axis=1) == 1) & (plus | minus | np.isclose(values, 0)).all(axis=1)
+        if not is_pair.all():
+            return contrasts_df  # e.g. `eff`: a level against a combination of levels keeps only its raw label
 
         def label_text(levels):
             # how emmeans writes one side of a label: factor levels as they are, numeric ones prefixed by the name
@@ -630,10 +728,9 @@ class LinearModel:
         comb2 = pd.DataFrame(data='', columns=predictors, index=contrasts_df.index, dtype=object)
         operators = pd.DataFrame(data='', columns=['operator'], index=contrasts_df.index)
         # positions, not labels: repeated labels (e.g., the same comparison within several visits) are common
-        for position, (label, (_, cnt)) in enumerate(zip(contrasts_df.index, grid.iterrows())):
-            preds1 = cnt.loc[cnt == +1].index
-            preds2 = cnt.loc[cnt == -1].index
-            assert len(preds1) == 1 and len(preds2) == 1, "Each contrast must have exactly one +1 and one -1 coefficient"
+        for position, label in enumerate(contrasts_df.index):
+            preds1 = grid.columns[plus[position]]
+            preds2 = grid.columns[minus[position]]
             comb1.iloc[position, :] = preds1[0]
             comb2.iloc[position, :] = preds2[0]
             label = str(label)
@@ -663,7 +760,7 @@ class LinearModel:
         #     r'.*(Week \d+)'
         # )
 
-    def get_contrast(self, factor, levels, context=None):
+    def get_contrast(self, factor, levels, context=None, *, spec=None, method=None, adjust=None):
         """Looks up a single pairwise contrast from `self.results.contrasts`.
 
         Args:
@@ -676,7 +773,9 @@ class LinearModel:
                 held fixed (equal on both sides of the contrast), e.g.
                 `{'AVISIT': 'Week 24', 'arm_abbr': 'TzH'}`. Use `None` (default) or `{}`
                 when there are no other contrasted factors (e.g. a single-factor model).
-
+            spec, method, adjust (str, optional): only consider contrasts made with this `add_emmeans`
+                spec, `add_contrasts` method and adjustment. Needed when contrasts of several of them
+                were collected and the same comparison appears more than once.
         Returns:
             pandas.Series: the single matching row of `self.results.contrasts` (with all
                 of its columns, e.g. `estimate`, `conf.low`, `conf.high`, `statistic`,
@@ -726,11 +825,18 @@ class LinearModel:
                 )
             mask &= (contrasts[f'{col}_left'] == val_left) & (contrasts[f'{col}_right'] == val_right)
 
+        for column, wanted in (('spec', spec if spec is None else _normalize_spec(spec)), ('method', method), ('adjust', adjust)):
+            if wanted is not None:
+                mask &= contrasts[column] == wanted
+
         matches = contrasts.loc[mask]
         if len(matches) == 0:
             return None
         if len(matches) > 1:
-            raise ValueError(f'Ambiguous contrast match for factor={factor!r}, levels={levels}, context={context}')
+            raise ValueError(
+                f'Ambiguous contrast match for factor={factor!r}, levels={levels}, context={context}; '
+                f'pass `spec`, `method` or `adjust` to choose among {len(matches)} matches.'
+            )
         return matches.iloc[0]
 
     def __repr__(self):

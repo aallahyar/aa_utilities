@@ -486,3 +486,136 @@ def test_operator_of_contrasts_whose_levels_contain_operator_characters(model):
     model.add_emmeans('group')
     model.add_contrasts()
     assert model.results.contrasts['operator'].tolist() == ['-']
+
+
+# ----- emm_kws, adjust, and the spec recorded on the results -----
+
+
+def test_r_arguments_render_python_values():
+    from aa_utilities.computation.modeling._linear_models import _r_arguments
+
+    rendered = _r_arguments({'rg.limit': np.int64(100000), 'offset': ' log(100) ', 'skipped': None, 'flag': True, 'at': [1, 2.5]})
+    assert rendered == ', rg.limit = 100000, offset = log(100), flag = TRUE, at = c(1, 2.5)'
+    assert _r_arguments({}) == ''
+
+
+@pytest.mark.parametrize(
+    'bad, error',
+    [({'bad key': 1}, ValueError), ({'a': float('nan')}, ValueError), ({'a': ' '}, ValueError), ({'a': object()}, TypeError), (', a = 1', TypeError)],
+)
+def test_r_arguments_refuse_what_can_not_be_passed_to_r(bad, error):
+    from aa_utilities.computation.modeling._linear_models import _r_arguments
+
+    with pytest.raises(error):
+        _r_arguments(bad)
+
+
+def test_emm_kws_dict_reaches_emmeans(model):
+    rng = np.random.default_rng(0)
+    group = np.repeat(['Low', 'High'], 60)
+    exposure = rng.uniform(1, 2, size=len(group))
+    counts = rng.poisson(exposure * np.where(group == 'High', 5.0, 3.0))
+    model.set_data(pd.DataFrame({'count': counts, 'exposure': exposure, 'group': group}))
+    model.fit_negbin('count ~ offset(log(exposure)) + group')
+
+    model.add_emmeans('group', scale='response', emm_kws={'offset': 'log(1)'})
+    per_unit = model.results.ls_means['response']
+    model.add_emmeans('group', scale='response', emm_kws={'offset': 'log(100)'})
+    np.testing.assert_allclose(model.results.ls_means['response'], 100 * per_unit, rtol=1e-10)
+
+    with pytest.raises(RuntimeError, match='limit'):  # the default `rg.limit` can be overridden
+        model.add_emmeans('group', emm_kws={'rg.limit': 1})
+
+
+def test_emm_kws_must_be_a_dict_without_the_arguments_add_emmeans_sets(fitted):
+    fitted.add_emmeans('group')
+    with pytest.raises(TypeError, match='dict'):
+        fitted.add_emmeans('group', emm_kws=', rg.limit = 100')
+    with pytest.raises(ValueError, match='sets them itself'):
+        fitted.add_emmeans('group', emm_kws={'type': 'response'})
+    with pytest.raises(ValueError, match='scale'):
+        fitted.add_emmeans('group', scale='logit')
+    assert 'ls_means' in fitted.results  # a refused call keeps the previous marginal means
+
+
+def test_spec_method_and_adjust_are_recorded_first(fitted):
+    fitted.add_emmeans('group')
+    fitted.add_contrasts(method='pairwise', adjust='holm')
+
+    assert fitted.results.ls_means.columns[0] == 'spec'
+    assert set(fitted.results.ls_means['spec']) == {'group'}
+    contrasts = fitted.results.contrasts
+    assert contrasts.columns[:3].tolist() == ['spec', 'method', 'adjust']
+    assert set(contrasts['spec']) == {'group'} and set(contrasts['method']) == {'pairwise'}
+    assert set(contrasts['adjust']) == {'holm'}
+
+
+def test_bonferroni_p_values_are_the_unadjusted_ones_times_the_number_of_contrasts(fitted):
+    fitted.add_emmeans('group')
+    fitted.add_contrasts(method='pairwise')
+    unadjusted = fitted.results.contrasts
+    fitted.add_contrasts(method='pairwise', adjust='bonferroni')
+    adjusted = fitted.results.contrasts
+
+    assert 'adj.p.value' not in adjusted.columns  # broom renames it, we keep one column name
+    np.testing.assert_allclose(adjusted['estimate'], unadjusted['estimate'])
+    np.testing.assert_allclose(adjusted['p.value'], np.minimum(1, 3 * unadjusted['p.value']), rtol=1e-10)
+    assert ((adjusted['conf.high'] - adjusted['conf.low']) > (unadjusted['conf.high'] - unadjusted['conf.low'])).all()
+
+
+def test_dunnett_contrasts_are_adjusted_and_expanded(fitted):
+    fitted.add_emmeans('group')
+    fitted.add_contrasts(method='trt.vs.ctrl', adjust='none')
+    unadjusted = fitted.results.contrasts
+    fitted.add_contrasts(method='trt.vs.ctrl', adjust='dunnettx')
+    contrasts = fitted.results.contrasts
+
+    assert len(contrasts) == 2
+    assert set(contrasts['group_right']) == {'Low'} and set(contrasts['group_left']) == {'High', 'Mid'}
+    assert contrasts['operator'].tolist() == ['-', '-']
+    assert (contrasts['p.value'].to_numpy() >= unadjusted['p.value'].to_numpy()).all()
+    assert fitted.get_contrast('group', ('Mid', 'Low')) is not None
+
+
+def test_invalid_adjust_or_method_is_refused_and_keeps_the_previous_contrasts(fitted):
+    fitted.add_emmeans('group')
+    fitted.add_contrasts()
+    with pytest.raises(ValueError, match='adjust'):
+        fitted.add_contrasts(adjust='nonsense')
+    with pytest.raises(ValueError, match='method'):
+        fitted.add_contrasts(method='pairwise"); system("ls')
+    assert len(fitted.results.contrasts) == 3
+
+
+def test_contrasts_against_a_combination_of_levels_keep_only_their_label(fitted):
+    fitted.add_emmeans('group')
+    fitted.add_contrasts(method='eff')
+    assert len(fitted.results.contrasts) == 3
+    assert 'group_left' not in fitted.results.contrasts.columns
+
+
+def test_add_emmeans_drops_earlier_contrasts_unless_asked_to_keep_them(fitted):
+    fitted.add_emmeans('group')
+    fitted.add_contrasts()
+    fitted.add_emmeans('group', keep_contrasts=True)
+    assert len(fitted.results.contrasts) == 3
+    fitted.add_emmeans('group')
+    assert 'contrasts' not in fitted.results
+
+
+def test_contrasts_of_several_specs_are_collected_and_told_apart(model, two_factor_df):
+    model.set_data(two_factor_df)
+    model.fit_lm('y ~ group * visit')
+    model.add_emmeans('group | visit')
+    model.add_contrasts()
+    model.add_emmeans('group', keep_contrasts=True)
+    model.add_contrasts(append=True)
+
+    assert model.results.contrasts['spec'].tolist() == ['group | visit', 'group | visit', 'group']
+    assert set(model.results.ls_means['spec']) == {'group'}  # the marginal means are those of the latest spec only
+
+    with pytest.raises(ValueError, match='Ambiguous'):
+        model.get_contrast('group', ('B', 'A'))
+    assert model.get_contrast('group', ('B', 'A'), spec='group')['spec'] == 'group'
+    assert model.get_contrast('group', ('B', 'A'), context={'visit': 'Week 2'}, spec='group  |  visit') is not None
+    assert model.get_contrast('group', ('B', 'A'), spec='group', method='pairwise') is None
