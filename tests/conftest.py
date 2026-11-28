@@ -16,7 +16,7 @@ def _skip_unless_ci(reason):
     pytest.skip(reason)
 
 
-@pytest.fixture
+@pytest.fixture(scope='session')
 def skip_unless_ci():
     return _skip_unless_ci
 
