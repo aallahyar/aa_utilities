@@ -1,24 +1,17 @@
 
-## [0.0.62] - 2026-11-28
-### Added:
-- `LinearModel.close()` frees the R objects of a model (data, fit, marginal means, contrasts) right away and optionally runs R's garbage collector. `results` is kept, and the model can be used again after `set_data()`. `LinearModel` can also be used as a context manager (`with LinearModel(space) as model: ...`). Dropping a model (`del model`) frees its R environment as well; this is for releasing memory while the model is still referenced, e.g., when fitting many.
-
-## [0.0.61] - 2026-11-28
-### Added:
-- `RSpace.child()` returns a new `RSpace` that runs in its own R environment (its parent is the global environment, so loaded packages, `options()` and objects you defined globally stay visible). `RSpace(env=...)` and `RSpace.env` expose the environment. A child has its own `warnings` and `messages`.
-### Changed:
-- **Breaking:** every `LinearModel` works in its own R environment (`LinearModel.R` is a child of the space given as `space`), so several models can share one R session and be used in any order without touching each other's `data`, `fit`, marginal means or contrasts. Its variables are no longer in the global environment: run R code on them through `model.R(...)`/`model.R['fit']`, not through the `RSpace` that was passed in. Warnings raised by the model are in `model.R.warnings` (and `model.results['warnings']`), not in the passed `RSpace`.
-- `StaleResultError` is still raised when a model's own R objects were re-assigned, edited or removed by hand; the message about another model replacing them is gone, as that can no longer happen.
-
 ## [0.0.60] - 2026-11-28
 ### Added:
 - `LinearModel.add_contrasts` has an `adjust` argument (default `'none'`, so existing results are unchanged) for the multiplicity adjustment of the p-values and confidence intervals: `'tukey'`, `'dunnettx'`, `'bonferroni'`, `'holm'`, `'sidak'`, ... `p.value` holds the adjusted p-values (`broom` calls the column `adj.p.value`, which is renamed).
 - The `contrasts` of `LinearModel` carry `spec`, `method` and `adjust` columns, and its `ls_means` a `spec` column, so results that are copied out still say what they are. `get_contrast` accepts `method` and `adjust` to tell apart contrasts collected with `add_contrasts(append=True)`.
+- `RSpace.child()` returns a new `RSpace` that runs in its own R environment (its parent is the global environment, so loaded packages, `options()` and objects you defined globally stay visible). `RSpace(env=...)` and `RSpace.env` expose the environment. A child has its own `warnings` and `messages`.
+- `LinearModel.close()` frees the R objects of a model (data, fit, marginal means, contrasts) right away and optionally runs R's garbage collector. `results` is kept, and the model can be used again after `set_data()`. `LinearModel` can also be used as a context manager (`with LinearModel(space) as model: ...`). Dropping a model (`del model`) frees its R environment as well; this is for releasing memory while the model is still referenced, e.g., when fitting many.
 ### Changed:
 - **Breaking:** `LinearModel.add_emmeans(emm_kws=...)` is a dict of `emmeans::emmeans()` arguments (e.g., `{'offset': 'log(100)', 'rg.limit': 200000}`; strings are R expressions), not a string of R code. `rg.limit` stays 100000 unless given.
 - **Breaking:** `LinearModel.add_contrasts(method, ci, adjust, append)`: `adjust` comes before `append`. The `contrasts` and `ls_means` frames have the new columns above.
 - `LinearModel.add_contrasts` splits the contrast label into `_left`/`_right`/`operator` columns for any method whose contrasts each compare one level combination with another (e.g., `trt.vs.ctrl`), decided from the contrast coefficients instead of a list of method names.
 - `LinearModel.add_emmeans` and `add_contrasts` validate `scale`, `method` and `adjust` before discarding the previous results.
+- **Breaking:** every `LinearModel` works in its own R environment (`LinearModel.R` is a child of the space given as `space`), so several models can share one R session and be used in any order without touching each other's `data`, `fit`, marginal means or contrasts. Its variables are no longer in the global environment: run R code on them through `model.R(...)`/`model.R['fit']`, not through the `RSpace` that was passed in. Warnings raised by the model are in `model.R.warnings` (and `model.results['warnings']`), not in the passed `RSpace`.
+- `StaleResultError` is still raised when a model's own R objects were re-assigned, edited or removed by hand; the message about another model replacing them is gone, as that can no longer happen.
 
 ## [0.0.59] - 2026-11-24
 Fixes from an independent review of the whole package.
