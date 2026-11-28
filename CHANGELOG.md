@@ -1,4 +1,8 @@
 
+## [0.0.62] - 2026-11-28
+### Added:
+- `LinearModel.close()` frees the R objects of a model (data, fit, marginal means, contrasts) right away and optionally runs R's garbage collector. `results` is kept, and the model can be used again after `set_data()`. `LinearModel` can also be used as a context manager (`with LinearModel(space) as model: ...`). Dropping a model (`del model`) frees its R environment as well; this is for releasing memory while the model is still referenced, e.g., when fitting many.
+
 ## [0.0.61] - 2026-11-28
 ### Added:
 - `RSpace.child()` returns a new `RSpace` that runs in its own R environment (its parent is the global environment, so loaded packages, `options()` and objects you defined globally stay visible). `RSpace(env=...)` and `RSpace.env` expose the environment. A child has its own `warnings` and `messages`.

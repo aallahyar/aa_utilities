@@ -641,3 +641,66 @@ def test_contrasts_of_several_methods_and_adjustments_are_told_apart(fitted):
     assert tukey['p.value'] > plain['p.value'] and tukey['estimate'] == plain['estimate']
     assert fitted.get_contrast('group', ('Low', 'Mid'), method='pairwise') is not None
     assert fitted.get_contrast('group', ('Low', 'Mid'), method='revpairwise') is None
+
+
+# ----- releasing the R objects of a model -----
+
+
+def test_close_frees_the_r_objects_but_keeps_the_results(fitted, trial_df):
+    from aa_utilities.computation.modeling import StaleResultError
+
+    fitted.add_emmeans('group')
+    fitted.add_contrasts()
+    means = fitted.results.ls_means.copy()
+
+    fitted.close()
+
+    for name in ('data', 'fit', 'LSmeans', 'emm_diff'):
+        assert fitted.R(f'exists("{name}", envir = environment(), inherits = FALSE)') is False
+    pd.testing.assert_frame_equal(fitted.results.ls_means, means)
+    assert fitted.get_contrast('group', ('Mid', 'Low')) is not None  # reads the kept results only
+    assert fitted.lineage == {}
+    with pytest.raises(StaleResultError, match='set_data'):
+        fitted.fit_lm('y ~ group')
+    with pytest.raises(StaleResultError):
+        fitted.add_emmeans('group')
+
+    fitted.set_data(trial_df)  # usable again, like a new model
+    fitted.fit_lm('y ~ group')
+    assert set(fitted.lineage) == {'data', 'fit'}
+
+
+def test_model_can_be_used_as_a_context_manager(rspace, trial_df, skip_unless_ci):
+    from aa_utilities.computation.modeling import LinearModel
+
+    try:
+        model = LinearModel(space=rspace)
+    except RuntimeError as exc:
+        skip_unless_ci(f'R packages needed by LinearModel are unavailable: {exc}')
+    with model as active:
+        active.set_data(trial_df)
+        active.fit_lm('y ~ group')
+        assert active.lineage
+    assert model.lineage == {}
+    assert 'fit_coefs' in model.results
+
+
+def test_dropping_a_model_lets_r_free_its_environment(rspace, trial_df, skip_unless_ci):
+    import gc
+
+    from aa_utilities.computation.modeling import LinearModel
+
+    try:
+        model = LinearModel(space=rspace)
+    except RuntimeError as exc:
+        skip_unless_ci(f'R packages needed by LinearModel are unavailable: {exc}')
+    ro = rspace.ro
+    ro.r('assign("model_environment_finalized", FALSE, envir = globalenv())')
+    ro.r['reg.finalizer'](model.R.env, ro.r('function(e) assign("model_environment_finalized", TRUE, envir = globalenv())'))
+    model.set_data(trial_df)
+    model.fit_lm('y ~ group')
+
+    del model
+    gc.collect()
+    ro.r('invisible(gc())')
+    assert bool(ro.r('model_environment_finalized')[0])

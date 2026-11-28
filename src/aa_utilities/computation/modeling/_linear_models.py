@@ -362,6 +362,29 @@ class LinearModel:
             self.results.pop('contrasts', None)
             self._forget('contrasts')
 
+    def close(self, collect_garbage=True):
+        """Frees the R objects of this model (data, fit, marginal means, contrasts) right away.
+
+        `results` is kept as it is (plain pandas objects), but every step that needs the R objects (`fit_*`,
+        `add_emmeans`, ...) refuses to run until `set_data()` is called again. Dropping the model (`del model`) frees the
+        same objects; this is for releasing memory while the model is still referenced, e.g., when fitting many models.
+
+        Args:
+            collect_garbage (bool): Also run R's garbage collector, so the memory is returned immediately.
+        """
+        self._lineage.clear()
+        self._emmeans_spec = None
+        self.R.ro.r['rm'](list=self.R.ro.r['ls'](self.R.env, all_names=True), envir=self.R.env)
+        self._r_registry('.__aa_init')  # the registry was removed with everything else; `set_data()` needs it
+        if collect_garbage:
+            self.R.ro.r['gc']()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+
     def get_model_formula(self):
         """Formula of the current fit; refused if the R `fit` is no longer the one this model created."""
         self._verify('fit')
