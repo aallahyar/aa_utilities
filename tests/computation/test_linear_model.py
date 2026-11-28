@@ -594,28 +594,34 @@ def test_contrasts_against_a_combination_of_levels_keep_only_their_label(fitted)
     assert 'group_left' not in fitted.results.contrasts.columns
 
 
-def test_add_emmeans_drops_earlier_contrasts_unless_asked_to_keep_them(fitted):
+def test_new_marginal_means_start_without_the_earlier_contrasts(fitted):
     fitted.add_emmeans('group')
     fitted.add_contrasts()
-    fitted.add_emmeans('group', keep_contrasts=True)
-    assert len(fitted.results.contrasts) == 3
     fitted.add_emmeans('group')
     assert 'contrasts' not in fitted.results
 
 
-def test_contrasts_of_several_specs_are_collected_and_told_apart(model, two_factor_df):
+def test_spec_is_recorded_with_normalized_whitespace(model, two_factor_df):
     model.set_data(two_factor_df)
     model.fit_lm('y ~ group * visit')
-    model.add_emmeans('group | visit')
+    model.add_emmeans('group  |   visit')
     model.add_contrasts()
-    model.add_emmeans('group', keep_contrasts=True)
-    model.add_contrasts(append=True)
+    assert set(model.results.ls_means['spec']) == {'group | visit'}
+    assert set(model.results.contrasts['spec']) == {'group | visit'}
 
-    assert model.results.contrasts['spec'].tolist() == ['group | visit', 'group | visit', 'group']
-    assert set(model.results.ls_means['spec']) == {'group'}  # the marginal means are those of the latest spec only
 
+def test_contrasts_of_several_methods_and_adjustments_are_told_apart(fitted):
+    fitted.add_emmeans('group')
+    fitted.add_contrasts(method='revpairwise')
+    fitted.add_contrasts(method='revpairwise', adjust='tukey', append=True)
+    fitted.add_contrasts(method='pairwise', append=True)
+
+    contrasts = fitted.results.contrasts
+    assert contrasts['adjust'].tolist() == ['none'] * 3 + ['tukey'] * 3 + ['none'] * 3
     with pytest.raises(ValueError, match='Ambiguous'):
-        model.get_contrast('group', ('B', 'A'))
-    assert model.get_contrast('group', ('B', 'A'), spec='group')['spec'] == 'group'
-    assert model.get_contrast('group', ('B', 'A'), context={'visit': 'Week 2'}, spec='group  |  visit') is not None
-    assert model.get_contrast('group', ('B', 'A'), spec='group', method='pairwise') is None
+        fitted.get_contrast('group', ('Mid', 'Low'))
+    plain = fitted.get_contrast('group', ('Mid', 'Low'), adjust='none')
+    tukey = fitted.get_contrast('group', ('Mid', 'Low'), adjust='tukey')
+    assert tukey['p.value'] > plain['p.value'] and tukey['estimate'] == plain['estimate']
+    assert fitted.get_contrast('group', ('Low', 'Mid'), method='pairwise') is not None
+    assert fitted.get_contrast('group', ('Low', 'Mid'), method='revpairwise') is None

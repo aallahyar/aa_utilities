@@ -525,7 +525,7 @@ class LinearModel:
         self.results['fit_coefs'] = self.R['fit_coefs'].set_index('term')
         self._stamp('fit')
 
-    def add_emmeans(self, spec, scale='link', ci=0.95, emm_kws=None, keep_contrasts=False):
+    def add_emmeans(self, spec, scale='link', ci=0.95, emm_kws=None):
         """Adds estimated marginal means (EMMs, or least-squares means) of the current fit to `self.results.ls_means`.
 
         Args:
@@ -537,9 +537,6 @@ class LinearModel:
             emm_kws (dict, optional): Further arguments of `emmeans::emmeans()`. Strings are R expressions, numbers
                 and bools are converted, `None` is skipped, e.g. `{'offset': 'log(100)', 'rg.limit': 200000}`.
                 `rg.limit` is 100000 unless given.
-            keep_contrasts (bool): Keep the contrasts of earlier marginal means (they carry their own `spec`), so
-                contrasts of several specs can be collected with `add_contrasts(append=True)`. `ls_means` always
-                holds the means of the latest `spec` only.
         """
         # lm: spec = 'TRT01P'
         # mmrm: spec = 'TRT01P:AVISIT'
@@ -574,10 +571,7 @@ class LinearModel:
             raise ValueError(f'`emm_kws` can not contain {sorted(reserved)}: `add_emmeans` sets them itself.')
         extra_arguments = _r_arguments(kws)
         self._verify('fit')
-        kept_contrasts = self.results.get('contrasts') if keep_contrasts else None
         self.clear_results(emmeans=True)
-        if kept_contrasts is not None:
-            self.results['contrasts'] = kept_contrasts
 
         with self.R.capture_warnings() as warnings:
             self.R(f"""
@@ -617,8 +611,8 @@ class LinearModel:
         (e.g., ratios for log-link models, named A / B). P-values remain unchanged.
 
         The `spec` of the marginal means, the `method` and the `adjust` are recorded in columns of the same
-        names, so contrasts of several specs/methods can be collected with `append=True` (after
-        `add_emmeans(..., keep_contrasts=True)`).
+        names, so contrasts of several methods/adjustments on the same marginal means can be collected with
+        `append=True`.
 
         If every contrast compares exactly one level combination with another (e.g., `pairwise`, `revpairwise`,
         `trt.vs.ctrl`), the single `contrast` label index is additionally split into per-side predictor columns
@@ -760,7 +754,7 @@ class LinearModel:
         #     r'.*(Week \d+)'
         # )
 
-    def get_contrast(self, factor, levels, context=None, *, spec=None, method=None, adjust=None):
+    def get_contrast(self, factor, levels, context=None, *, method=None, adjust=None):
         """Looks up a single pairwise contrast from `self.results.contrasts`.
 
         Args:
@@ -773,9 +767,9 @@ class LinearModel:
                 held fixed (equal on both sides of the contrast), e.g.
                 `{'AVISIT': 'Week 24', 'arm_abbr': 'TzH'}`. Use `None` (default) or `{}`
                 when there are no other contrasted factors (e.g. a single-factor model).
-            spec, method, adjust (str, optional): only consider contrasts made with this `add_emmeans`
-                spec, `add_contrasts` method and adjustment. Needed when contrasts of several of them
-                were collected and the same comparison appears more than once.
+            method, adjust (str, optional): only consider contrasts made with this `add_contrasts` method and
+                adjustment. Needed when contrasts of several of them were collected with `append=True` and the
+                same comparison appears more than once.
         Returns:
             pandas.Series: the single matching row of `self.results.contrasts` (with all
                 of its columns, e.g. `estimate`, `conf.low`, `conf.high`, `statistic`,
@@ -825,7 +819,7 @@ class LinearModel:
                 )
             mask &= (contrasts[f'{col}_left'] == val_left) & (contrasts[f'{col}_right'] == val_right)
 
-        for column, wanted in (('spec', spec if spec is None else _normalize_spec(spec)), ('method', method), ('adjust', adjust)):
+        for column, wanted in (('method', method), ('adjust', adjust)):
             if wanted is not None:
                 mask &= contrasts[column] == wanted
 
@@ -835,7 +829,7 @@ class LinearModel:
         if len(matches) > 1:
             raise ValueError(
                 f'Ambiguous contrast match for factor={factor!r}, levels={levels}, context={context}; '
-                f'pass `spec`, `method` or `adjust` to choose among {len(matches)} matches.'
+                f'pass `method` or `adjust` to choose among {len(matches)} matches.'
             )
         return matches.iloc[0]
 

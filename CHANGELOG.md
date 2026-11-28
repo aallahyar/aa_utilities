@@ -2,7 +2,7 @@
 ## [0.0.60] - 2026-11-28
 ### Added:
 - `LinearModel.add_contrasts` has an `adjust` argument (default `'none'`, so existing results are unchanged) for the multiplicity adjustment of the p-values and confidence intervals: `'tukey'`, `'dunnettx'`, `'bonferroni'`, `'holm'`, `'sidak'`, ... `p.value` holds the adjusted p-values (`broom` calls the column `adj.p.value`, which is renamed).
-- The `contrasts` of `LinearModel` carry `spec`, `method` and `adjust` columns, and its `ls_means` a `spec` column. `add_emmeans(..., keep_contrasts=True)` keeps the contrasts of earlier specs, so contrasts of several specs are collected with `add_contrasts(append=True)`; `get_contrast` accepts `spec`, `method` and `adjust` to tell them apart. `ls_means` still holds the latest spec only.
+- The `contrasts` of `LinearModel` carry `spec`, `method` and `adjust` columns, and its `ls_means` a `spec` column, so results that are copied out still say what they are. `get_contrast` accepts `method` and `adjust` to tell apart contrasts collected with `add_contrasts(append=True)`.
 ### Changed:
 - **Breaking:** `LinearModel.add_emmeans(emm_kws=...)` is a dict of `emmeans::emmeans()` arguments (e.g., `{'offset': 'log(100)', 'rg.limit': 200000}`; strings are R expressions), not a string of R code. `rg.limit` stays 100000 unless given.
 - **Breaking:** `LinearModel.add_contrasts(method, ci, adjust, append)`: `adjust` comes before `append`. The `contrasts` and `ls_means` frames have the new columns above.
