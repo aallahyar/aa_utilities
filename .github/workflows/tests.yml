@@ -45,7 +45,7 @@ jobs:
 
       - name: Install R packages used by LinearModel
         run: |
-          Rscript -e 'pkgs <- c("tidyverse", "broom", "emmeans", "mmrm"); install.packages(pkgs); stopifnot(all(pkgs %in% rownames(installed.packages())))'
+          Rscript -e 'pkgs <- c("tidyverse", "broom", "emmeans", "mmrm", "MASS", "jsonlite"); install.packages(pkgs); stopifnot(all(pkgs %in% rownames(installed.packages())))'
 
       - name: Install package and dependencies
         run: pip install -e ".[extras]" pytest

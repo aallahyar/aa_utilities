@@ -52,7 +52,7 @@ _REGISTRY_SOURCE = r"""
 """
 
 
-_R_NAME = re.compile(r'^[A-Za-z.][A-Za-z0-9._]*$')
+_R_NAME = re.compile(r'[A-Za-z.][A-Za-z0-9._]*')  # used with `fullmatch`: `$` would let a trailing newline through
 _EMMEANS_SCALES = frozenset({'link', 'response'})
 # `emmeans` adjustments: its own (tukey, ...) plus those of `stats::p.adjust`
 _ADJUST_METHODS = frozenset(
@@ -87,7 +87,7 @@ def _r_arguments(kws) -> str:
         raise TypeError(f'Expected a dict of R arguments, got {type(kws).__name__}.')
     rendered = []
     for key, value in kws.items():
-        if not _R_NAME.match(str(key)):
+        if not _R_NAME.fullmatch(str(key)):
             raise ValueError(f'{key!r} is not a valid R argument name.')
         if value is not None:
             rendered.append(f', {key} = {_r_value(value)}')
@@ -656,7 +656,7 @@ class LinearModel:
         several others) keep only their raw label, since they aren't a clean one-vs-one split.
         """
         level = self._r_level(ci)
-        if not _R_NAME.match(str(method)):
+        if not _R_NAME.fullmatch(str(method)):
             raise ValueError(f'{method!r} is not a valid `emmeans` contrast method name.')
         if adjust not in _ADJUST_METHODS:
             raise ValueError(f'`adjust` must be one of {sorted(_ADJUST_METHODS)}, got {adjust!r}')

@@ -704,3 +704,26 @@ def test_dropping_a_model_lets_r_free_its_environment(rspace, trial_df, skip_unl
     gc.collect()
     ro.r('invisible(gc())')
     assert bool(ro.r('model_environment_finalized')[0])
+
+
+@pytest.mark.parametrize('name', ['pairwise\n', 'pair wise', '1pairwise', ''])
+def test_r_names_are_matched_completely(name):
+    from aa_utilities.computation.modeling._linear_models import _r_arguments
+
+    with pytest.raises(ValueError):
+        _r_arguments({name: 1})
+
+
+def test_a_failed_step_clears_itself_and_what_follows_but_keeps_what_precedes(fitted):
+    fitted.add_emmeans('group')
+    fitted.add_contrasts()
+
+    with pytest.raises(RuntimeError):
+        fitted.add_contrasts(method='not_a_contrast_method')
+    assert 'contrasts' not in fitted.results
+    assert 'ls_means' in fitted.results and set(fitted.lineage) == {'data', 'fit', 'emmeans'}
+
+    with pytest.raises(RuntimeError):
+        fitted.add_emmeans('not_a_column')
+    assert 'ls_means' not in fitted.results and set(fitted.lineage) == {'data', 'fit'}
+    assert 'fit_coefs' in fitted.results
