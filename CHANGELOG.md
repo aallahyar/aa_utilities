@@ -2,9 +2,11 @@
 ## [0.0.61] - 2026-12-28
 ### Added:
 - `computation.pairwise_associations` has an `other` argument that tests each column of `df` against each column of `other`, matching rows by index label.
-- `computation.pairwise_associations` has a `method` argument for pairs with a numeric variable: `'rank'` (default), `'linear'` (Pearson r, one-way ANOVA with an adjusted R2 effect size) and `'linear_robust'` (the linear effect size after clipping extreme values, with the p-value of `'rank'`).
-- `method_rules` overrides `method` for column pairs matching two regular expressions; the first matching rule applies. The results have a `method` column.
+- `computation.pairwise_associations` has a `rules` argument that picks a method per type pair or per pair of column names (regular expressions), the first match winning: `'spearman'`, `'pearson'`, `'pearson_robust'`, `'anova'`, `'anova_robust'`, `'welch_anova'`, `'kruskal_wallis'` or `'cramers_v'`. A rule that does not fit every pair that reaches it raises, with suggested rules. The results have a `method` column.
 ### Changed:
+- **Breaking:** a numeric and a categorical variable are compared with a one-way ANOVA by default, with the square root of the adjusted R2 as effect size (was Kruskal-Wallis, still available as `'kruskal_wallis'`).
+- **Breaking:** categorical variables are called `'categorical'` (was `'string'`) in `enforced_dtypes` and in the `type_a`/`type_b` columns; other `enforced_dtypes` values are refused.
+- **Breaking:** `test` is missing for untestable pairs.
 - **Breaking:** `computation.pairwise_associations` returns one row for every requested pair. Untestable pairs (fewer than 5 complete samples, a constant column, or a categorical column with a different level per sample) have NaN `statistic`, `effect_size`, `p_value` and `p_adj`.
 - `p_adj` is computed over the pairs that have a p-value; untested pairs no longer count as p = 1.
 - **Breaking:** `computation.pairwise_associations` refuses missing values unless `nan_policy='pairwise'` is given, which treats them as before: numeric columns skip the sample for that pair, categorical columns get a 'NaN' level.
