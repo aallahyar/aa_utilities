@@ -317,6 +317,201 @@ def test_monte_carlo_draws_every_table_in_uneven_batches(monkeypatch, batch_size
     assert in_small_batches == pytest.approx(in_one_batch, abs=0.005)
 
 
+def _effect(result, col_a, col_b):
+    return result.set_index(['col_a', 'col_b']).loc[(col_a, col_b), 'effect_size']
+
+
+def test_linear_matches_pearson_and_anova():
+    rng = np.random.default_rng(seed=42)
+    group = np.repeat(['a', 'b', 'c'], [20, 15, 5])
+    df = pd.DataFrame({'x': rng.normal(size=40), 'group': group})
+    df['y'] = df['x'] + rng.normal(size=40) + (group == 'b')
+
+    result = pairwise_associations(df, method='linear').set_index(['col_a', 'col_b'])
+
+    pearson = scipy_stats.pearsonr(df['x'], df['y'])
+    assert result.loc[('x', 'y'), 'test'] == 'pearson'
+    assert result.loc[('x', 'y'), 'effect_size'] == pytest.approx(pearson.statistic)
+    assert result.loc[('x', 'y'), 'p_value'] == pytest.approx(pearson.pvalue)
+
+    means = df.groupby('group')['y'].transform('mean')
+    r_squared = ((means - df['y'].mean()) ** 2).sum() / ((df['y'] - df['y'].mean()) ** 2).sum()
+    anova = scipy_stats.f_oneway(*[values for _, values in df.groupby('group')['y']])
+    row = result.loc[('group', 'y')]
+    assert row['test'] == 'anova'
+    assert row['statistic'] == pytest.approx(anova.statistic)
+    assert row['p_value'] == pytest.approx(anova.pvalue)
+    assert row['effect_size'] == pytest.approx(np.sqrt(1 - (1 - r_squared) * 39 / 37))
+
+
+def test_linear_effect_counts_the_distance_between_groups():
+    rng = np.random.default_rng(seed=42)
+    df = pd.DataFrame(
+        {
+            'batch': np.repeat(['a', 'b', 'far'], [60, 60, 5]),
+            'PC1': rng.normal(size=125) + np.repeat([0, 0.5, 40], [60, 60, 5]),
+        }
+    )
+
+    assert _effect(pairwise_associations(df), 'batch', 'PC1') < 0.5
+    for method in ('linear', 'linear_robust'):
+        assert _effect(pairwise_associations(df, method=method), 'batch', 'PC1') > 0.95
+
+
+def test_linear_effect_of_unrelated_many_level_groups_is_near_zero():
+    rng = np.random.default_rng(seed=42)
+    df = pd.DataFrame(
+        {'site': rng.integers(40, size=600).astype(str), 'PC1': rng.normal(size=600)}
+    )
+
+    for method in ('linear', 'linear_robust'):
+        assert pairwise_associations(df, method=method)['effect_size'][0] < 0.15
+
+
+def test_linear_robust_resists_one_extreme_value():
+    rng = np.random.default_rng(seed=3)
+    group = np.repeat(['a', 'b'], 60)
+    values = rng.normal(size=120) + 2 * (group == 'b')
+    covariate = values + rng.normal(scale=0.5, size=120)
+    values[0] = 30
+    df = pd.DataFrame({'group': group, 'PC1': values, 'age': covariate})
+
+    linear = pairwise_associations(df, method='linear')
+    robust = pairwise_associations(df, method='linear_robust')
+    rank = pairwise_associations(df)
+
+    assert _effect(linear, 'group', 'PC1') < 0.3
+    assert _effect(robust, 'group', 'PC1') > 0.6
+    assert _effect(linear, 'PC1', 'age') < 0.5
+    assert _effect(robust, 'PC1', 'age') > 0.8
+    pd.testing.assert_frame_equal(
+        robust[['test', 'statistic', 'p_value', 'p_adj']],
+        rank[['test', 'statistic', 'p_value', 'p_adj']],
+    )
+
+
+def test_linear_robust_copes_with_a_zero_median_absolute_deviation():
+    df = pd.DataFrame(
+        {
+            'group': list('ab') * 20,
+            'count': [0] * 30 + [1, 2] * 5,
+            'dose': [0] * 34 + [1] * 6,
+        }
+    )
+
+    result = pairwise_associations(df, method='linear_robust')
+
+    assert result['effect_size'].notna().all()
+    # clipping only rescales a two-valued variable, so Pearson r is that of the raw values
+    assert _effect(
+        pairwise_associations(df[['dose']].assign(copy=df['dose']), method='linear_robust'),
+        'dose',
+        'copy',
+    ) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    'values',
+    [
+        np.random.default_rng(seed=42).normal(size=120).astype('float32'),
+        2**60 + np.arange(120, dtype=np.int64),
+    ],
+    ids=['float32', 'large-int64'],
+)
+def test_rank_tests_use_the_native_dtype(values):
+    group = np.repeat(list('abc'), 40)
+    order = np.arange(120)
+    df = pd.DataFrame({'x': values, 'order': order, 'group': group})
+
+    result = pairwise_associations(df).set_index(['col_a', 'col_b'])
+
+    spearman = scipy_stats.spearmanr(values, order).statistic
+    kruskal = scipy_stats.kruskal(*[values[group == level] for level in 'abc']).statistic
+    # assert_equal: SciPy gives NaN for both with integers this large
+    np.testing.assert_equal(result.loc[('x', 'order'), 'statistic'], spearman)
+    np.testing.assert_equal(result.loc[('x', 'group'), 'statistic'], kruskal)
+
+
+def test_linear_robust_limits_a_bad_sample_in_mostly_zero_columns():
+    rng = np.random.default_rng(seed=7)
+    df = pd.DataFrame({'x': np.zeros(120), 'y': np.zeros(120)})
+    for column in df:
+        df.loc[rng.choice(120, 40, replace=False), column] = rng.integers(1, 5, size=40)
+
+    effects = []
+    for bad_value in (1e3, 1e9):
+        df.loc[0] = bad_value
+        effects.append(pairwise_associations(df, method='linear_robust')['effect_size'][0])
+
+    assert effects[0] == pytest.approx(effects[1])  # how bad the value is does not matter
+    assert abs(effects[1]) < 0.4  # Pearson r of the raw values is 1
+
+
+def test_method_does_not_change_categorical_pairs(covariates):
+    rank = pairwise_associations(covariates[['sex', 'site']])
+    linear = pairwise_associations(covariates[['sex', 'site']], method='linear')
+
+    pd.testing.assert_frame_equal(rank, linear)
+    assert rank['method'].isna().all()
+
+
+def test_first_matching_rule_wins(covariates, components):
+    result = pairwise_associations(
+        covariates,
+        other=components,
+        method_rules={
+            ('sex', 'PC1'): 'linear_robust',
+            ('s.*', r'PC\d'): 'linear',
+        },
+    ).set_index(['col_a', 'col_b'])
+
+    assert result['method'].to_dict() == {
+        ('age', 'PC1'): 'rank',
+        ('age', 'PC2'): 'rank',
+        ('sex', 'PC1'): 'linear_robust',
+        ('sex', 'PC2'): 'linear',
+        ('site', 'PC1'): 'linear',
+        ('site', 'PC2'): 'linear',
+    }
+
+
+def test_rules_match_the_whole_name_and_keep_the_order_with_other(covariates, components):
+    components = components.rename(columns={'PC2': 'PC10'})
+
+    result = pairwise_associations(
+        covariates, other=components, method_rules={('.*', 'PC1'): 'linear'}
+    )
+    assert result.loc[result['col_b'] == 'PC10', 'method'].eq('rank').all()
+
+    with pytest.raises(ValueError, match='matches no column'):
+        pairwise_associations(
+            covariates, other=components, method_rules={('PC1', 'age'): 'linear'}
+        )
+
+
+def test_rules_match_in_either_order_within_one_frame(covariates):
+    for key in (('age', 'sex'), ('sex', 'age')):
+        result = pairwise_associations(covariates, method_rules={key: 'linear'})
+        methods = result.set_index(['col_a', 'col_b'])['method']
+        assert methods[('age', 'sex')] == 'linear'
+        assert methods[('age', 'site')] == 'rank'
+
+
+@pytest.mark.parametrize(
+    'arguments, message',
+    [
+        ({'method': 'pearson'}, '`method` must be one of'),
+        ({'method_rules': {('age', 'sex'): 'anova'}}, 'must be one of'),
+        ({'method_rules': {'age': 'linear'}}, 'tuples of two'),
+        ({'method_rules': {('age',): 'linear'}}, 'tuples of two'),
+        ({'method_rules': {('agee', 'sex'): 'linear'}}, 'matches no column'),
+    ],
+)
+def test_invalid_methods_and_rules_are_refused(covariates, arguments, message):
+    with pytest.raises(ValueError, match=message):
+        pairwise_associations(covariates, **arguments)
+
+
 def test_nullable_columns_with_missing_values():
     df = pd.DataFrame(
         {

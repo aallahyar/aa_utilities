@@ -2,6 +2,8 @@
 ## [0.0.61] - 2026-12-28
 ### Added:
 - `computation.pairwise_associations` has an `other` argument that tests each column of `df` against each column of `other`, matching rows by index label.
+- `computation.pairwise_associations` has a `method` argument for pairs with a numeric variable: `'rank'` (default), `'linear'` (Pearson r, one-way ANOVA with an adjusted R2 effect size) and `'linear_robust'` (the linear effect size after clipping extreme values, with the p-value of `'rank'`).
+- `method_rules` overrides `method` for column pairs matching two regular expressions; the first matching rule applies. The results have a `method` column.
 ### Changed:
 - **Breaking:** `computation.pairwise_associations` returns one row for every requested pair. Untestable pairs (fewer than 5 complete samples, a constant column, or a categorical column with a different level per sample) have NaN `statistic`, `effect_size`, `p_value` and `p_adj`.
 - `p_adj` is computed over the pairs that have a p-value; untested pairs no longer count as p = 1.
