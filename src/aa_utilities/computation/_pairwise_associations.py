@@ -230,9 +230,37 @@ def pairwise_associations(
 
     Notes
     -----
-    Ranks are the default so that a few extreme values (e.g., outlying samples on a
-    principal component) do not dominate the result. To let the distance between
-    groups count, use `'linear'` or `'linear_robust'`.
+    **Why it behaves this way**
+
+    - `other` tests only the pairs of interest, so `p_adj` covers exactly those.
+      Differing index labels raise, as using only the shared ones would hide sample
+      ID mistakes.
+    - Every requested pair gets a row, so that pivoting the results into a matrix
+      loses nothing. Tests that could not run do not count in the FDR correction.
+    - Missing values raise by default, so that handling them is a deliberate choice.
+      Filling in a value (e.g., 0) can weaken or even reverse an association.
+      `'pairwise'` avoids dropping every incomplete sample: with 20 variables that
+      each miss 5% at random, only 36% of the samples are complete.
+    - Infinite values have no meaningful distance to other values and often come
+      from a mistake (e.g., the log of 0).
+    - Ranks are the default, so that a few extreme values (e.g., outlying samples on
+      a principal component) do not dominate. `'linear'` and `'linear_robust'` let
+      the distance between groups count.
+    - The rank-based eta is not rescaled to give 1 at full separation: it would no
+      longer be a standard measure, and a single extreme sample could then score 1.
+    - `'linear_robust'` measures spread with the median absolute deviation, which an
+      extreme value hardly changes. It clips values instead of comparing medians, so
+      that the result stays between 0 and 1. Its p-value comes from the rank test
+      because an ANOVA on clipped values gave p < 0.001 five times too often in
+      simulations (heavy-tailed data, a group of 5).
+    - Cramer's V is bias-corrected because plain V is inflated by chance (about 0.3
+      for unrelated variables with 12 and 4 levels in 120 samples). Yates'
+      correction is left out, as it hides confounding (8 samples in a perfectly
+      matched 2x2 table would score 0.75).
+    - Fisher's test and the Monte Carlo p-value are used because chi-square can be
+      far off for rare levels: for one sample that is rare in both variables among
+      120, it gives p = 6e-8 where Fisher gives 0.008. The fixed seed gives the same
+      data the same p-value.
 
     **Caveats on effect sizes**
 
@@ -249,8 +277,6 @@ def pairwise_associations(
       all values within every group are identical. For two fully separated groups it
       is about 0.87 if they are equally large, and lower the more unequal they are
       (0.51 for 108 vs. 12 samples, 0.34 for 115 vs. 5), however far apart they are.
-      It is not rescaled to give 1: it would no longer be a standard measure, and a
-      single extreme sample could then score 1.
     - A single sample that is rare in both variables of a 2x2 table gives V = 1.
     - With `'linear'`, one extreme value can create an association or hide a real one.
     - `'linear_robust'` limits the pull of an extreme sample but does not remove it,
