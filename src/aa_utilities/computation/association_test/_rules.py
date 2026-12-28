@@ -4,7 +4,7 @@ import logging
 import re
 from dataclasses import dataclass
 
-from ._association_methods import (
+from ._methods import (
     CATEGORICAL_CATEGORICAL,
     DEFAULT_METHODS,
     METHODS,
