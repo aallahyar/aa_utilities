@@ -1,4 +1,16 @@
 
+## [0.0.61] - 2026-12-28
+### Added:
+- `computation.pairwise_associations` has an `other` argument that tests each column of `df` against each column of `other`, matching rows by index label.
+### Changed:
+- **Breaking:** `computation.pairwise_associations` returns one row for every requested pair. Untestable pairs (fewer than 5 complete samples, a constant column, or a categorical column with a different level per sample) have NaN `statistic`, `effect_size`, `p_value` and `p_adj`.
+- `p_adj` is computed over the pairs that have a p-value; untested pairs no longer count as p = 1.
+- **Breaking:** `computation.pairwise_associations` refuses missing values unless `nan_policy='pairwise'` is given, which treats them as before: numeric columns skip the sample for that pair, categorical columns get a 'NaN' level.
+- **Breaking:** infinite values are refused.
+- **Breaking:** categorical pairs are tested by table: Fisher's exact test for 2x2 (`test='fisher'`), otherwise chi-square, with a Monte Carlo p-value (`test='chi2_montecarlo'`) when Cochran's rule is not met. `statistic` is Pearson's chi2 without Yates' correction.
+- The effect size of categorical pairs is the bias-corrected Cramer's V (Bergsma, 2013).
+- Duplicated column names are refused with a `ValueError`.
+
 ## [0.0.60] - 2026-11-28
 ### Added:
 - `LinearModel.add_contrasts` has an `adjust` argument (default `'none'`, so existing results are unchanged) for the multiplicity adjustment of the p-values and confidence intervals: `'tukey'`, `'dunnettx'`, `'bonferroni'`, `'holm'`, `'sidak'`, ... `p.value` holds the adjusted p-values (`broom` calls the column `adj.p.value`, which is renamed).
