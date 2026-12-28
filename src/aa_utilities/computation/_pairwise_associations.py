@@ -164,8 +164,19 @@ def pairwise_associations(
     so read effect sizes together with `p_adj`.
 
     An effect size below 1 does not rule out complete confounding. V stays below 1
-    if one variable determines another with fewer levels (e.g., site within arm),
-    and the rank-based eta of two fully separated, balanced groups is about 0.87.
+    if one variable determines another with fewer levels (e.g., site within arm).
+
+    The Kruskal-Wallis eta is the square root of the share of variation in ranks that
+    the groups explain. It stays below 1 even if the groups do not overlap, because
+    values still differ within each group, and reaches 1 only if all values within
+    every group are identical. For two fully separated groups it is about 0.87 if
+    they are equally large, and lower the more unequal they are (0.51 for 108 vs. 12
+    samples, 0.34 for 115 vs. 5). How far apart the groups are does not matter.
+
+    Ranks are used so that a few extreme values (e.g., outlying samples on a
+    principal component) do not dominate the result, consistent with Spearman for
+    numeric pairs. Eta is not rescaled to give 1 at full separation: it would no
+    longer be a standard measure, and a single extreme sample could then score 1.
 
     Examples
     --------
